@@ -49,10 +49,11 @@ clients expose their sub-clients as read-only properties and already define
 
 import typing
 
-from pydantic import BaseModel
-from typing_extensions import Annotated
-
+from .core.pydantic_utilities import _get_model_fields
 from .types import EdgeType, EntityProperty, EntityType
+from pydantic import BaseModel
+from pydantic.fields import FieldInfo
+from typing_extensions import Annotated
 
 __all__ = [
     "EntityModel",
@@ -139,16 +140,37 @@ def _description(model: type, label: str) -> str:
     return description
 
 
+def _v1_metadata(model: type, name: str, annotation: typing.Any) -> typing.Tuple[typing.Any, ...]:
+    # Constraints such as max_length can replace the annotation on ModelField.
+    # Resolve just this field in its declaring module, not unrelated ClassVars.
+    from pydantic.typing import resolve_annotations
+
+    for base in model.__mro__:
+        declared = vars(base).get("__annotations__", {})
+        if name in declared:
+            annotation = resolve_annotations({name: declared[name]}, base.__module__)[name]
+            break
+    return getattr(annotation, "__metadata__", ())
+
+
 def _properties(
     model: typing.Type[BaseModel], label: str
 ) -> typing.Tuple[typing.List[EntityProperty], typing.List[str]]:
     properties: typing.List[EntityProperty] = []
     identity_properties: typing.List[str] = []
-    for name, field in model.model_fields.items():
-        if any(isinstance(m, _Excluded) for m in field.metadata):
+    for name, field in _get_model_fields(model).items():
+        # Pydantic v1 keeps Annotated markers on the annotation and the
+        # description on field_info. In v2 the field is itself a FieldInfo.
+        if isinstance(field, FieldInfo):
+            metadata = field.metadata
+            field_info = field
+        else:
+            metadata = _v1_metadata(model, name, field.annotation)
+            field_info = field.field_info
+        if any(isinstance(m, _Excluded) for m in metadata):
             continue
         marker = next(
-            (m for m in field.metadata if isinstance(m, PropertyType)),
+            (m for m in metadata if isinstance(m, PropertyType)),
             None,
         )
         if marker is None:
@@ -156,16 +178,11 @@ def _properties(
                 f"{label}.{name} is not an ontology property: annotate it with "
                 f"EntityText, EntityInt, EntityFloat or EntityBoolean"
             )
-        description = (field.description or "").strip()
+        description = (field_info.description or "").strip()
         if not description:
-            raise ValueError(
-                f"{label}.{name} needs a description: pass "
-                f'Field(default=None, description="...")'
-            )
-        properties.append(
-            EntityProperty(name=name, type=marker.wire_type, description=description)
-        )
-        if any(isinstance(m, _Identity) for m in field.metadata):
+            raise ValueError(f'{label}.{name} needs a description: pass Field(default=None, description="...")')
+        properties.append(EntityProperty(name=name, type=marker.wire_type, description=description))
+        if any(isinstance(m, _Identity) for m in metadata):
             identity_properties.append(name)
     return properties, identity_properties
 
