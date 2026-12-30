@@ -1,3 +1,5 @@
+from typing import TYPE_CHECKING, ClassVar
+
 import pytest
 from pydantic import Field
 from typing_extensions import Annotated
@@ -15,13 +17,14 @@ from zep_cloud.ontology import (
 )
 from zep_cloud.types import EdgeSourceTarget
 
+if TYPE_CHECKING:
+    from pathlib import Path
+
 
 class Traveler(EntityModel):
     """Someone who takes trips."""
 
-    home_city: Annotated[EntityText, Identity] = Field(
-        default=None, description="The city they live in"
-    )
+    home_city: Annotated[EntityText, Identity] = Field(default=None, description="The city they live in")
     trips_taken: EntityInt = Field(default=None, description="How many trips they took")
     loyalty_points: EntityFloat = Field(default=None, description="Points earned")
     is_member: EntityBoolean = Field(default=None, description="Whether they joined")
@@ -69,17 +72,42 @@ def test_an_identity_annotated_property_is_listed_as_one():
     assert entity_types[0].identity_properties == ["home_city"]
 
 
+def test_annotated_fields_keep_their_metadata_in_the_entity_payload():
+    class Airport(EntityModel):
+        """An airport."""
+
+        code: Annotated[EntityText, Identity, Field(description="IATA code")] = None
+        internal_id: Annotated[str, Excluded] = "unused"
+
+    (entity,), _ = build_ontology(entities={"Airport": Airport})
+    wire = entity.dict(by_alias=True, exclude_none=True)
+    assert wire["properties"] == [{"name": "code", "type": "text", "description": "IATA code"}]
+    assert wire["identity_properties"] == ["code"]
+
+
+def test_constrained_fields_keep_inherited_and_forward_referenced_markers():
+    class Place(EntityModel):
+        code: Annotated[EntityText, Identity] = Field(default=None, description="Code", max_length=3)
+
+    class Airport(Place):
+        """An airport."""
+
+        cache: ClassVar["Path"]
+        internal_id: Annotated[str, Excluded] = Field(..., max_length=8)
+        country: "Annotated[EntityText, Identity]" = Field(default=None, description="Country", max_length=2)
+
+    (entity,), _ = build_ontology(entities={"Airport": Airport})
+    assert [p.name for p in entity.properties] == ["code", "country"]
+    assert entity.identity_properties == ["code", "country"]
+
+
 def test_identity_properties_are_listed_in_declaration_order():
     class Place(EntityModel):
         """A place."""
 
-        country: Annotated[EntityText, Identity] = Field(
-            default=None, description="Its country"
-        )
+        country: Annotated[EntityText, Identity] = Field(default=None, description="Its country")
         region: EntityText = Field(default=None, description="Its region")
-        city: Annotated[EntityText, Identity] = Field(
-            default=None, description="Its city"
-        )
+        city: Annotated[EntityText, Identity] = Field(default=None, description="Its city")
 
     entity_types, _ = build_ontology(entities={"Place": Place})
     assert entity_types[0].identity_properties == ["country", "city"]
@@ -102,9 +130,7 @@ def test_an_edge_property_is_never_an_identity_property():
     class Mentions(EdgeModel):
         """A mention."""
 
-        note: Annotated[EntityText, Identity] = Field(
-            default=None, description="The note"
-        )
+        note: Annotated[EntityText, Identity] = Field(default=None, description="The note")
 
     _, edge_types = build_ontology(edges={"MENTIONS": Mentions})
     assert not hasattr(edge_types[0], "identity_properties")
